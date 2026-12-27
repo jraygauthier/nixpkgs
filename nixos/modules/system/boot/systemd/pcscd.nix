@@ -73,15 +73,8 @@ in
       ]
       ++ cfg.plugins;
 
-      # Reproduce the upstream smartcard.target, shipped by systemd
-      # as an example unit rather than an installed system unit.
-      #
       # Activated by systemd's smart card reader udev rules.
-      targets.smartcard = {
-        description = "Smart Card";
-        documentation = [ "man:systemd.special(7)" ];
-        unitConfig.StopWhenUnneeded = true;
-      };
+      additionalUpstreamUnits = [ "smartcard.target" ];
 
       sockets.pcscd = {
         description = "PC/SC Smart Card Daemon Activation Socket";
