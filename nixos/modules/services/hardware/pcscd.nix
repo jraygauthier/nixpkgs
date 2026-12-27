@@ -254,6 +254,11 @@ in
             unitConfig.DefaultDependencies = false;
             serviceConfig.User = "root";
 
+            # The packaged PrivateTmp=yes can order pcscd after
+            # systemd-tmpfiles-setup.service. That can deadlock boot if
+            # reaching local-fs.target itself requires a smart card.
+            serviceConfig.PrivateTmp = "disconnected";
+
             # glibc dynamically loads libgcc_s.so.1 for thread unwinding.
             # Including the library alone does not ensure its resolution.
             environment.LD_LIBRARY_PATH = lib.makeLibraryPath [ pkgs.stdenv.cc.cc ];

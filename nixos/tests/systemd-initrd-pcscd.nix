@@ -29,6 +29,11 @@
     machine.require_unit_state("pcscd.service", "inactive")
     assert machine.succeed("stat -c %a /run/pcscd/pcscd.comm").strip() == "600"
 
+    # This VM reaches local-fs.target before the first client connects.
+    # Check the effective ordering even when tmpfiles has already run.
+    after = machine.get_unit_property("pcscd.service", "After").split()
+    assert "systemd-tmpfiles-setup.service" not in after, after
+
     with subtest("A PC/SC client activates pcscd and finds the CCID reader"):
         retry(
             lambda _: "canokey" in machine.succeed("pcsc_scan -r").lower(),
