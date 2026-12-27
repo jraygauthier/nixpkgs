@@ -6,15 +6,69 @@
 }:
 let
   cfg = config.services.pcscd;
-  cfgFile = pkgs.writeText "reader.conf" (
-    builtins.concatStringsSep "\n\n" config.services.pcscd.readerConfigs
-  );
+  initrdCfg = config.boot.initrd.systemd.pcscd;
 
-  pluginEnv = pkgs.buildEnv {
-    name = "pcscd-plugins";
-    paths = map (p: "${p}/pcsc/drivers") config.services.pcscd.plugins;
+  pluginsOption = {
+    type = lib.types.listOf lib.types.package;
+    defaultText = lib.literalExpression "[ pkgs.ccid ]";
+    example = lib.literalExpression "[ pkgs.pcsc-cyberjack ]";
   };
 
+  mkPcscd =
+    {
+      initrd,
+      package,
+      plugins,
+      readerConfigs ? [ ],
+      extraArgs ? [ ],
+    }:
+    let
+      prefix = lib.optionalString initrd "initrd-";
+      pluginEnv = pkgs.buildEnv {
+        name = "${prefix}pcscd-plugins";
+        paths = map (p: "${p}/pcsc/drivers") plugins;
+      };
+
+      # Always pass a reader configuration file, even if empty. Otherwise
+      # pcscd tries to parse every file in /etc as reader configuration.
+      # https://github.com/NixOS/nixpkgs/issues/121088
+      readerConf = pkgs.writeText "${prefix}reader.conf" (lib.concatStringsSep "\n\n" readerConfigs);
+      autoExit = lib.optionalString (!initrd) " -x";
+      args = lib.optionalString (!initrd) " ${lib.escapeShellArgs extraArgs}";
+    in
+    {
+      inherit pluginEnv readerConf;
+
+      systemd = {
+        packages = [ package ];
+        sockets.pcscd.wantedBy = [ "sockets.target" ];
+        services.pcscd = {
+          environment.PCSCLITE_HP_DROPDIR = pluginEnv;
+          serviceConfig.ExecStart = [
+            ""
+            "${lib.getExe package} -f${autoExit} -c ${readerConf}${args}"
+          ];
+        };
+      };
+    };
+
+  stage2 = mkPcscd {
+    initrd = false;
+    inherit (cfg)
+      package
+      plugins
+      readerConfigs
+      extraArgs
+      ;
+  };
+
+  # Avoid requiring polkit and D-Bus during early boot.
+  initrdPackage = pkgs.pcsclite;
+  stage1 = mkPcscd {
+    initrd = true;
+    package = initrdPackage;
+    inherit (initrdCfg) plugins;
+  };
 in
 {
   imports = [
@@ -39,12 +93,12 @@ in
       defaultText = lib.literalExpression "if config.security.polkit.enable then pkgs.pcscliteWithPolkit else pkgs.pcsclite";
     };
 
-    plugins = lib.mkOption {
-      type = lib.types.listOf lib.types.package;
-      defaultText = lib.literalExpression "[ pkgs.ccid ]";
-      example = lib.literalExpression "[ pkgs.pcsc-cyberjack ]";
-      description = "Plugin packages to be used for PCSC-Lite.";
-    };
+    plugins = lib.mkOption (
+      pluginsOption
+      // {
+        description = "Plugin packages to be used for PCSC-Lite.";
+      }
+    );
 
     readerConfigs = lib.mkOption {
       type = lib.types.listOf lib.types.lines;
@@ -101,50 +155,113 @@ in
     };
   };
 
-  config = lib.mkIf config.services.pcscd.enable {
-    environment.etc."reader.conf".source = cfgFile;
+  options.boot.initrd.systemd.pcscd = {
+    enable = lib.mkEnableOption "PC/SC smart card support in the systemd initrd";
 
-    environment.systemPackages = [ cfg.package ];
-    systemd.packages = [ cfg.package ];
-
-    services.pcscd.plugins = [ pkgs.ccid ];
-
-    services.udev.packages = [ pkgs.ccid ] ++ cfg.plugins;
-
-    systemd.sockets.pcscd.wantedBy = [ "sockets.target" ];
-
-    systemd.services.pcscd = {
-      environment = {
-        PCSCLITE_HP_DROPDIR = pluginEnv;
-
-        PCSCLITE_FILTER_IGNORE_READER_NAMES = lib.mkIf (cfg.ignoreReaderNames != [ ]) (
-          lib.concatStringsSep ":" cfg.ignoreReaderNames
-        );
-
-        PCSCLITE_FILTER_EXTEND_READER_NAMES = lib.mkIf (
-          cfg.extendReaderNames != null
-        ) cfg.extendReaderNames;
-      };
-
-      # If the cfgFile is empty and not specified (in which case the default
-      # /etc/reader.conf is assumed), pcscd will happily start going through the
-      # entire confdir (/etc in our case) looking for a config file and try to
-      # parse everything it finds. Doesn't take a lot of imagination to see how
-      # well that works. It really shouldn't do that to begin with, but to work
-      # around it, we force the path to the cfgFile.
-      #
-      # https://github.com/NixOS/nixpkgs/issues/121088
-      serviceConfig.ExecStart = [
-        ""
-        "${lib.getExe cfg.package} -f -x -c ${cfgFile} ${lib.escapeShellArgs cfg.extraArgs}"
-      ];
+    gid = lib.mkOption {
+      type = lib.types.ints.unsigned;
+      default = 978;
+      example = 977;
+      description = ''
+        GID of the PC/SC group in the initrd, required by the
+        CCID udev rules. Independent of the stage-2 PC/SC group.
+      '';
     };
 
-    users.users.pcscd = {
-      isSystemUser = true;
-      group = "pcscd";
-    };
-
-    users.groups.pcscd = { };
+    plugins = lib.mkOption (
+      pluginsOption
+      // {
+        default = [ pkgs.ccid ];
+        description = "PC/SC reader driver packages available during early boot.";
+      }
+    );
   };
+
+  config = lib.mkMerge [
+    (lib.mkIf cfg.enable {
+      environment.etc."reader.conf".source = stage2.readerConf;
+      environment.systemPackages = [ cfg.package ];
+
+      # Stage 2 adds CCID to user-supplied drivers. In the initrd the
+      # plugin list replaces the default so users can omit CCID.
+      services.pcscd.plugins = [ pkgs.ccid ];
+      services.udev.packages = [ pkgs.ccid ] ++ cfg.plugins;
+
+      systemd = lib.mkMerge [
+        stage2.systemd
+        {
+          services.pcscd.environment = {
+            PCSCLITE_FILTER_IGNORE_READER_NAMES = lib.mkIf (cfg.ignoreReaderNames != [ ]) (
+              lib.concatStringsSep ":" cfg.ignoreReaderNames
+            );
+
+            PCSCLITE_FILTER_EXTEND_READER_NAMES = lib.mkIf (
+              cfg.extendReaderNames != null
+            ) cfg.extendReaderNames;
+          };
+        }
+      ];
+
+      users.users.pcscd = {
+        isSystemUser = true;
+        group = "pcscd";
+      };
+      users.groups.pcscd = { };
+    })
+
+    (lib.mkIf initrdCfg.enable {
+      boot.initrd.services.udev.packages = initrdCfg.plugins;
+
+      boot.initrd.systemd = lib.mkMerge [
+        stage1.systemd
+        {
+          # CCID udev rules need a group with a GID known at build time.
+          groups.pcscd.gid = initrdCfg.gid;
+
+          storePaths = [
+            (lib.getExe initrdPackage)
+
+            # Some clients dlopen libpcsclite.so by its absolute path. Dependency
+            # discovery can omit that unversioned symlink, and the client library
+            # itself loads libpcsclite_real.so.1 dynamically.
+            (lib.getLib initrdPackage)
+
+            # Required by glibc for thread unwinding.
+            "${lib.getLib pkgs.stdenv.cc.cc}/lib/libgcc_s.so.1"
+
+            stage1.pluginEnv
+            stage1.readerConf
+          ]
+          ++ initrdCfg.plugins;
+
+          # Activated by systemd's smart card reader udev rules.
+          additionalUpstreamUnits = [ "smartcard.target" ];
+
+          sockets.pcscd = {
+            unitConfig.DefaultDependencies = false;
+
+            # The initrd has a pcscd group for udev, but no pcscd user.
+            socketConfig = {
+              SocketUser = "root";
+              SocketGroup = "root";
+              SocketMode = "0600";
+              DirectoryMode = "0755";
+            };
+          };
+
+          services.pcscd = {
+            after = [ "pcscd.socket" ];
+            unitConfig.DefaultDependencies = false;
+            serviceConfig.User = "root";
+
+            # glibc dynamically loads libgcc_s.so.1 for thread unwinding.
+            # Including the library alone does not ensure its resolution.
+            environment.LD_LIBRARY_PATH = lib.makeLibraryPath [ pkgs.stdenv.cc.cc ];
+          };
+        }
+      ];
+    })
+  ];
+
+  meta.maintainers = [ lib.maintainers.jraygauthier ];
 }
