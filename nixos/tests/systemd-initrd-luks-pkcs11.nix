@@ -42,17 +42,6 @@
           enable = true;
           debug = true;
         };
-        # Delay the socket past disk and reader discovery, but keep it
-        # within the token timeout. Leave cryptsetup free to start first.
-        boot.initrd.systemd.services.delay-pcscd-socket = {
-          requiredBy = [ "pcscd.socket" ];
-          before = [ "pcscd.socket" ];
-          unitConfig.DefaultDependencies = false;
-          serviceConfig = {
-            Type = "oneshot";
-            ExecStart = "${pkgs.coreutils}/bin/sleep 5";
-          };
-        };
         boot.initrd.luks.devices = lib.mkVMOverride {
           crypt-keys = {
             device = "/dev/vdb";
