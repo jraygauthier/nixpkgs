@@ -51,6 +51,8 @@ in
     boot.initrd.services.udev.packages = cfg.plugins;
 
     boot.initrd.systemd = {
+      packages = [ pcscdPackage ];
+
       # Required by the upstream CCID udev rules.
       #
       # Initrd GIDs must be known at build time, unlike dynamically
@@ -77,25 +79,20 @@ in
       additionalUpstreamUnits = [ "smartcard.target" ];
 
       sockets.pcscd = {
-        description = "PC/SC Smart Card Daemon Activation Socket";
-
         wantedBy = [ "sockets.target" ];
-
         unitConfig.DefaultDependencies = false;
 
+        # The initrd has a pcscd group for udev, but no pcscd user.
         socketConfig = {
-          ListenStream = "/run/pcscd/pcscd.comm";
+          SocketUser = "root";
+          SocketGroup = "root";
           SocketMode = "0600";
           DirectoryMode = "0755";
         };
       };
 
       services.pcscd = {
-        description = "PC/SC Smart Card Daemon";
-
-        requires = [ "pcscd.socket" ];
         after = [ "pcscd.socket" ];
-
         unitConfig.DefaultDependencies = false;
 
         environment = {
@@ -107,10 +104,11 @@ in
         };
 
         serviceConfig = {
-          Type = "simple";
-          ExecStart = "${lib.getExe pcscdPackage} -f -c ${readerConf}";
-          RuntimeDirectory = "pcscd";
-          RuntimeDirectoryPreserve = "yes";
+          User = "root";
+          ExecStart = [
+            ""
+            "${lib.getExe pcscdPackage} -f -c ${readerConf}"
+          ];
         };
       };
     };
