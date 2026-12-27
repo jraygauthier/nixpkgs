@@ -10,7 +10,7 @@ let
   systemd = config.boot.initrd.systemd.package;
   openscModule = "${pkgs.opensc}/lib/opensc-pkcs11.so";
 
-  # Only configure cryptsetup services that use PKCS#11.
+  # Limit p11-kit logging to cryptsetup services that use PKCS#11.
   pkcs11Devices = lib.filterAttrs (
     _: device: lib.any (lib.hasPrefix "pkcs11-uri=") device.crypttabExtraOpts
   ) config.boot.initrd.luks.devices;
@@ -19,22 +19,7 @@ let
     name: _:
     lib.nameValuePair "systemd-cryptsetup@${utils.escapeSystemdPath name}" {
       overrideStrategy = "asDropin";
-
-      # Use Wants rather than Requires to avoid coupling the lifetime
-      # of encrypted mappings to that of the PC/SC socket.
-      #
-      # The socket is stopped during initrd cleanup. A Requires
-      # dependency would propagate the stop operation to cryptsetup
-      # services, prematurely detaching their encrypted mappings.
-      #
-      # A weak dependency also allows password-based unlocking if
-      # the PC/SC infrastructure fails to start.
-      wants = [ "pcscd.socket" ];
-      after = [ "pcscd.socket" ];
-
-      environment = lib.optionalAttrs cfg.debug {
-        P11_KIT_DEBUG = "all";
-      };
+      environment.P11_KIT_DEBUG = "all";
     }
   ) pkcs11Devices;
 in
@@ -70,7 +55,7 @@ in
         module: ${openscModule}
       '';
 
-      services = cryptsetupServices;
+      services = lib.mkIf cfg.debug cryptsetupServices;
     };
   };
 

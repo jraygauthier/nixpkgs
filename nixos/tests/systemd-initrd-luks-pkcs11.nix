@@ -130,8 +130,6 @@
           machine.wait_for_unit("initrd.target")
           machine.require_unit_state("pcscd.service")
           info = machine.get_unit_info(unit)
-          assert "pcscd.socket" in info["Wants"].split()
-          assert "pcscd.socket" in info["After"].split()
           assert "P11_KIT_DEBUG=all" in info["Environment"].split()
 
       with subtest("The idle mapping survives socket shutdown and switch-root"):
