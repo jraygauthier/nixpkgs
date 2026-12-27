@@ -92,7 +92,7 @@
               machine.start()
 
 
-      def answer_request(prompt: str, answer: str) -> None:
+      def answer_request(prompt: str | tuple[str, ...], answer: str) -> None:
           # Serial prompts have no trailing newline, so the line-oriented
           # test driver may never see them. Answer systemd's request directly.
           request = ConfigParser(interpolation=None)
@@ -136,7 +136,15 @@
 
       with subtest("Unlock with the PIV PIN alone"):
           start_with_canokey()
-          answer_request("Please enter PIN for security token", pin)
+          # If the card is already present, generic LUKS2 token activation
+          # can ask for the PIN before the PKCS#11-specific path does.
+          answer_request(
+              (
+                  "Please enter PIN for security token",
+                  "Please enter LUKS2 token PIN",
+              ),
+              pin,
+          )
           machine.wait_for_unit(unit, timeout=timeout)
           machine.wait_for_unit("initrd.target")
           machine.require_unit_state("pcscd.service")
