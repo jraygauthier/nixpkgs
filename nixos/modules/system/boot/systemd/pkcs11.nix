@@ -41,6 +41,14 @@ in
     boot.initrd.systemd = {
       pcscd.enable = true;
 
+      # Cryptsetup waits for token discovery, but a late PC/SC socket does
+      # not trigger a rescan. Pull in the passive target that generated
+      # cryptsetup services already order themselves after.
+      sockets.pcscd = {
+        wants = [ "cryptsetup-pre.target" ];
+        before = [ "cryptsetup-pre.target" ];
+      };
+
       storePaths = [
         "${systemd}/lib/cryptsetup/libcryptsetup-token-systemd-pkcs11.so"
         openscModule
